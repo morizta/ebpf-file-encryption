@@ -1,0 +1,43 @@
+# Build artifacts
+build/
+*.o
+*.so
+*.a
+file-encryption-agent
+*.skel.h
+
+# Temporary files
+*.tmp
+*.swp
+*.swo
+*~
+
+# Test outputs
+/tmp/test-*
+/tmp/*_test
+/tmp/guardpoint_*
+
+# IDE files
+.vscode/
+.idea/
+*.code-workspace
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+/tmp/*.log
+
+# Core dumps
+core
+core.*
+
+# Backup files
+*.bak
+*.backup
+
+# Generated documentation
+docs/html/
+docs/latex/

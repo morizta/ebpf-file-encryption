@@ -1,0 +1,83 @@
+{
+  "version": "1.0",
+  "description": "Test policies for standalone eBPF agent testing",
+  "rules": [
+    {
+      "id": 1,
+      "type": "file_encryption",
+      "action": "encrypt",
+      "priority": 100,
+      "enabled": true,
+      "description": "Encrypt test files in /tmp/test-encryption/*",
+      "path_pattern": "/tmp/test-encryption/*",
+      "process_pattern": "*",
+      "encryption_algorithm": 1,
+      "key_rotation_interval": 3600
+    },
+    {
+      "id": 2,
+      "type": "file_encryption", 
+      "action": "encrypt",
+      "priority": 90,
+      "enabled": true,
+      "description": "Encrypt database test files",
+      "path_pattern": "/tmp/test-encryption/*.db",
+      "process_pattern": "*",
+      "encryption_algorithm": 1
+    },
+    {
+      "id": 3,
+      "type": "process_auth",
+      "action": "allow",
+      "priority": 100,
+      "enabled": true,
+      "description": "Allow current user processes",
+      "process_pattern": "*",
+      "user_pattern": "*"
+    },
+    {
+      "id": 4,
+      "type": "process_auth",
+      "action": "allow", 
+      "priority": 90,
+      "enabled": true,
+      "description": "Allow test processes",
+      "process_pattern": "test*",
+      "user_pattern": "*"
+    },
+    {
+      "id": 5,
+      "type": "access_control",
+      "action": "allow",
+      "priority": 100,
+      "enabled": true,
+      "description": "Allow read/write for test files",
+      "path_pattern": "/tmp/test-encryption/*",
+      "process_pattern": "*"
+    },
+    {
+      "id": 6,
+      "type": "audit",
+      "action": "audit",
+      "priority": 10,
+      "enabled": true,
+      "description": "Audit test file access",
+      "path_pattern": "/tmp/test-encryption/*",
+      "process_pattern": "*",
+      "audit_reads": true,
+      "audit_writes": true,
+      "audit_access": true
+    }
+  ],
+  "defaults": {
+    "encryption_algorithm": 1,
+    "key_rotation_interval": 3600,
+    "audit_enabled": true,
+    "enforce_time_restrictions": false
+  },
+  "test_settings": {
+    "test_directory": "/tmp/test-encryption",
+    "test_files": ["test1.txt", "test2.dat", "database.db", "sensitive.log"],
+    "simulate_processes": ["test-app", "test-db", "test-reader"]
+  }
+}

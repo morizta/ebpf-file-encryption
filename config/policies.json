@@ -1,0 +1,137 @@
+{
+  "version": "1.0",
+  "description": "File encryption policies for eBPF agent",
+  "rules": [
+    {
+      "id": 1,
+      "type": "file_encryption",
+      "action": "encrypt",
+      "priority": 100,
+      "enabled": true,
+      "description": "Encrypt all database files",
+      "path_pattern": "/var/lib/mysql/*",
+      "process_pattern": "*",
+      "encryption_algorithm": 1,
+      "key_rotation_interval": 86400
+    },
+    {
+      "id": 2,
+      "type": "file_encryption", 
+      "action": "encrypt",
+      "priority": 90,
+      "enabled": true,
+      "description": "Encrypt application data files",
+      "path_pattern": "/opt/app/data/*",
+      "process_pattern": "app*",
+      "encryption_algorithm": 1
+    },
+    {
+      "id": 3,
+      "type": "process_auth",
+      "action": "allow",
+      "priority": 100,
+      "enabled": true,
+      "description": "Allow MySQL process",
+      "process_pattern": "mysqld",
+      "user_pattern": "mysql"
+    },
+    {
+      "id": 4,
+      "type": "process_auth",
+      "action": "allow", 
+      "priority": 90,
+      "enabled": true,
+      "description": "Allow application processes",
+      "process_pattern": "app*",
+      "user_pattern": "appuser"
+    },
+    {
+      "id": 5,
+      "type": "process_auth",
+      "action": "deny",
+      "priority": 50,
+      "enabled": true,
+      "description": "Deny unauthorized access to encrypted files",
+      "process_pattern": "*",
+      "path_pattern": "/var/lib/mysql/*"
+    },
+    {
+      "id": 6,
+      "type": "access_control",
+      "action": "allow",
+      "priority": 100,
+      "enabled": true,
+      "description": "Allow read/write for authorized processes",
+      "path_pattern": "/var/lib/mysql/*",
+      "process_pattern": "mysqld"
+    },
+    {
+      "id": 7,
+      "type": "audit",
+      "action": "audit",
+      "priority": 10,
+      "enabled": true,
+      "description": "Audit all file access",
+      "path_pattern": "*",
+      "process_pattern": "*",
+      "audit_reads": true,
+      "audit_writes": true,
+      "audit_access": true
+    },
+    {
+      "id": 8,
+      "type": "file_encryption",
+      "action": "encrypt",
+      "priority": 80,
+      "enabled": false,
+      "description": "Example: Encrypt log files (disabled)",
+      "path_pattern": "/var/log/sensitive/*",
+      "process_pattern": "*",
+      "encryption_algorithm": 1
+    },
+    {
+      "id": 9,
+      "type": "process_auth",
+      "action": "allow",
+      "priority": 70,
+      "enabled": true,
+      "description": "Allow system administrators",
+      "process_pattern": "*",
+      "user_pattern": "root"
+    },
+    {
+      "id": 10,
+      "type": "file_encryption",
+      "action": "encrypt",
+      "priority": 60,
+      "enabled": true,
+      "description": "Encrypt user documents",
+      "path_pattern": "/home/*/Documents/confidential/*",
+      "process_pattern": "*",
+      "encryption_algorithm": 1,
+      "start_hour": 9,
+      "end_hour": 17,
+      "days_of_week": 62
+    }
+  ],
+  "defaults": {
+    "encryption_algorithm": 1,
+    "key_rotation_interval": 86400,
+    "audit_enabled": true,
+    "enforce_time_restrictions": true
+  },
+  "algorithms": {
+    "1": "AES256-GCM",
+    "2": "AES256-CBC", 
+    "3": "ChaCha20-Poly1305"
+  },
+  "notes": [
+    "path_pattern supports glob-style wildcards (* and ?)",
+    "process_pattern matches against process name (comm field)",
+    "user_pattern matches against username",
+    "days_of_week is a bitmask: 1=Sunday, 2=Monday, 4=Tuesday, etc.",
+    "hours are in 24-hour format (0-23)",
+    "priority determines rule precedence (higher = more important)",
+    "Rules are evaluated in priority order until a match is found"
+  ]
+}

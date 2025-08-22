@@ -1,0 +1,197 @@
+{
+  "version": "1.0",
+  "description": "CTE-like policies for transparent file encryption testing",
+  "guardpoints": [
+    {
+      "id": "gp_mysql_data",
+      "name": "MySQL Data Guardpoint",
+      "path": "/var/lib/mysql",
+      "recursive": true,
+      "encryption_enabled": true,
+      "description": "Protects MySQL database files with transparent encryption"
+    },
+    {
+      "id": "gp_test_encrypted",
+      "name": "Test Encrypted Files",
+      "path": "/var/encrypted",
+      "recursive": true,
+      "encryption_enabled": true,
+      "description": "Test directory for encrypted file operations"
+    },
+    {
+      "id": "gp_application_data",
+      "name": "Application Data",
+      "path": "/opt/secure-app/data",
+      "recursive": true,
+      "encryption_enabled": true,
+      "description": "Secure application data directory"
+    }
+  ],
+  "authorized_processes": [
+    {
+      "id": "proc_mysql",
+      "name": "MySQL/MariaDB Server",
+      "executable_patterns": [
+        "mysqld",
+        "mariadbd",
+        "/usr/sbin/mysqld",
+        "/usr/sbin/mariadbd"
+      ],
+      "user_patterns": ["mysql", "root"],
+      "authorized_guardpoints": ["gp_mysql_data"],
+      "description": "MySQL/MariaDB database server process"
+    },
+    {
+      "id": "proc_mysql_client",
+      "name": "MySQL Client Tools",
+      "executable_patterns": [
+        "mysql",
+        "mysqldump",
+        "mysqlcheck",
+        "mariadb",
+        "mariadb-dump"
+      ],
+      "user_patterns": ["mysql", "root", "primasys"],
+      "authorized_guardpoints": ["gp_mysql_data"],
+      "description": "MySQL client applications"
+    },
+    {
+      "id": "proc_test_app",
+      "name": "Test Applications",
+      "executable_patterns": [
+        "test-app",
+        "file-test",
+        "encryption-test"
+      ],
+      "user_patterns": ["primasys", "root"],
+      "authorized_guardpoints": ["gp_test_encrypted", "gp_application_data"],
+      "description": "Test applications for encryption validation"
+    },
+    {
+      "id": "proc_admin",
+      "name": "Administrative Tools",
+      "executable_patterns": [
+        "cat",
+        "vi",
+        "vim",
+        "nano",
+        "less",
+        "more",
+        "head",
+        "tail"
+      ],
+      "user_patterns": ["root"],
+      "authorized_guardpoints": ["gp_mysql_data", "gp_test_encrypted", "gp_application_data"],
+      "description": "Administrative tools with read access"
+    }
+  ],
+  "rules": [
+    {
+      "id": 1,
+      "type": "guardpoint_encryption",
+      "action": "encrypt",
+      "priority": 100,
+      "enabled": true,
+      "description": "Encrypt all files in MySQL data guardpoint",
+      "guardpoint_id": "gp_mysql_data",
+      "path_pattern": "/var/lib/mysql/*",
+      "process_pattern": "*",
+      "encryption_algorithm": 1,
+      "key_rotation_interval": 86400
+    },
+    {
+      "id": 2,
+      "type": "guardpoint_encryption", 
+      "action": "encrypt",
+      "priority": 100,
+      "enabled": true,
+      "description": "Encrypt test encrypted files guardpoint",
+      "guardpoint_id": "gp_test_encrypted",
+      "path_pattern": "/var/encrypted/*",
+      "process_pattern": "*",
+      "encryption_algorithm": 1
+    },
+    {
+      "id": 3,
+      "type": "process_authorization",
+      "action": "allow",
+      "priority": 100,
+      "enabled": true,
+      "description": "Allow MySQL/MariaDB server access to data files",
+      "process_id": "proc_mysql",
+      "guardpoint_ids": ["gp_mysql_data"],
+      "operations": ["read", "write", "create", "delete"]
+    },
+    {
+      "id": 4,
+      "type": "process_authorization",
+      "action": "allow",
+      "priority": 90,
+      "enabled": true,
+      "description": "Allow MySQL client tools read access",
+      "process_id": "proc_mysql_client",
+      "guardpoint_ids": ["gp_mysql_data"],
+      "operations": ["read"]
+    },
+    {
+      "id": 5,
+      "type": "process_authorization",
+      "action": "allow",
+      "priority": 80,
+      "enabled": true,
+      "description": "Allow test applications access to test guardpoints",
+      "process_id": "proc_test_app",
+      "guardpoint_ids": ["gp_test_encrypted", "gp_application_data"],
+      "operations": ["read", "write", "create", "delete"]
+    },
+    {
+      "id": 6,
+      "type": "process_authorization",
+      "action": "allow",
+      "priority": 70,
+      "enabled": true,
+      "description": "Allow administrative tools read access",
+      "process_id": "proc_admin",
+      "guardpoint_ids": ["gp_mysql_data", "gp_test_encrypted", "gp_application_data"],
+      "operations": ["read"]
+    },
+    {
+      "id": 7,
+      "type": "process_authorization",
+      "action": "deny",
+      "priority": 10,
+      "enabled": true,
+      "description": "Deny all other processes access to guardpoints",
+      "process_pattern": "*",
+      "guardpoint_ids": ["gp_mysql_data", "gp_test_encrypted", "gp_application_data"],
+      "operations": ["read", "write", "create", "delete"]
+    },
+    {
+      "id": 8,
+      "type": "audit",
+      "action": "audit",
+      "priority": 5,
+      "enabled": true,
+      "description": "Audit all guardpoint access attempts",
+      "guardpoint_ids": ["gp_mysql_data", "gp_test_encrypted", "gp_application_data"],
+      "audit_reads": true,
+      "audit_writes": true,
+      "audit_access": true,
+      "audit_denials": true
+    }
+  ],
+  "encryption_settings": {
+    "default_algorithm": "AES256-GCM",
+    "key_derivation": "PBKDF2",
+    "key_rotation_enabled": true,
+    "key_rotation_interval": 86400,
+    "secure_delete": true,
+    "verify_integrity": true
+  },
+  "compliance": {
+    "fips_mode": false,
+    "common_criteria": false,
+    "audit_level": "detailed",
+    "log_retention_days": 90
+  }
+}

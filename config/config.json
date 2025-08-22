@@ -1,0 +1,27 @@
+{
+  "encryption_server_url": "https://your-encryption-server.com",
+  "policy_file": "config/policies.json",
+  "log_level": 2,
+  "max_cached_keys": 1024,
+  "key_cache_timeout": 3600,
+  "enforce_policies": true,
+  "client_id": "file-encryption-agent",
+  "client_secret": "your-client-secret-here",
+  "audit_log_path": "/var/log/file-encryption-audit.log",
+  "performance": {
+    "ring_buffer_size": 16777216,
+    "worker_threads": 4,
+    "batch_size": 100
+  },
+  "security": {
+    "require_tls": true,
+    "verify_certificates": true,
+    "key_rotation_interval": 86400,
+    "max_key_age": 604800
+  },
+  "monitoring": {
+    "metrics_enabled": true,
+    "metrics_port": 9090,
+    "health_check_port": 8080
+  }
+}

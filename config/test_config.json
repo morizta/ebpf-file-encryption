@@ -1,0 +1,29 @@
+{
+  "encryption_server_url": "standalone://localhost",
+  "policy_file": "config/test_policies.json",
+  "log_level": 3,
+  "max_cached_keys": 100,
+  "key_cache_timeout": 3600,
+  "enforce_policies": false,
+  "client_id": "test-agent",
+  "client_secret": "test-secret",
+  "audit_log_path": "/tmp/file-encryption-audit.log",
+  "standalone_mode": true,
+  "test_mode": true,
+  "performance": {
+    "ring_buffer_size": 1048576,
+    "worker_threads": 2,
+    "batch_size": 50
+  },
+  "security": {
+    "require_tls": false,
+    "verify_certificates": false,
+    "key_rotation_interval": 86400,
+    "max_key_age": 604800
+  },
+  "monitoring": {
+    "metrics_enabled": false,
+    "metrics_port": 9090,
+    "health_check_port": 8080
+  }
+}
