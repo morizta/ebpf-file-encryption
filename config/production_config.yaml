@@ -1,0 +1,291 @@
+version: "1.0"
+
+# Agent configuration
+agent:
+  name: "ebpf-file-encryption-agent"
+  log_level: "info"
+  log_path: "/var/log/ebpf-agent/agent.log"
+  worker_threads: 64
+  event_buffer_size: 10000
+  heartbeat_interval: "30s"
+
+# Security configuration
+security:
+  enable_audit: true
+  audit_path: "/var/log/ebpf-agent/audit.log"
+  encrypt_config: false
+  tls_enabled: true
+  tls_cert_path: "/etc/ebpf-agent/certs/server.crt"
+  tls_key_path: "/etc/ebpf-agent/certs/server.key"
+  tls_ca_path: "/etc/ebpf-agent/certs/ca.crt"
+
+# Key management configuration
+key_management:
+  provider: "vault"  # "vault", "kms", "local"
+  kms_endpoint: "https://vault.company.com:8200"
+  kms_auth_method: "token"
+  kms_credentials:
+    method: "token"
+    token_path: "/etc/ebpf-agent/vault-token"
+  cache_enabled: true
+  cache_size: 1000
+  cache_ttl: "1h"
+  key_rotation: true
+  rotation_interval: "24h"
+
+# Guard points (protected directories)
+guard_points:
+  - id: "database_gp"
+    name: "Database Guard Point"
+    path: "/var/lib/mysql"
+    policy_id: "database_policy"
+    enabled: true
+    mount_type: "overlay"
+    description: "Protects MySQL database files"
+    
+  - id: "sensitive_docs_gp"
+    name: "Sensitive Documents"
+    path: "/data/sensitive"
+    policy_id: "document_policy"
+    enabled: true
+    mount_type: "overlay"
+    description: "Protects sensitive document storage"
+    
+  - id: "application_data_gp"
+    name: "Application Data"
+    path: "/opt/myapp/data"
+    policy_id: "application_policy"
+    enabled: true
+    mount_type: "overlay"
+    description: "Protects application data files"
+
+# Policies
+policies:
+  - id: "database_policy"
+    name: "Database Access Policy"
+    type: "ldt"  # Live Data Transformation (with encryption)
+    version: 1
+    key_id: "db_encryption_key_2024"
+    learn_mode: false
+    description: "Controls access to database files with encryption"
+    rules:
+      - order: 1
+        resource_set_id: "database_files"
+        user_set_id: "database_users"
+        process_set_id: "database_processes"
+        actions: ["f_rd", "f_wr", "f_cre"]
+        effect:
+          type: "permit"
+          apply_key: true
+          audit: true
+        allow_browsing: false
+        
+      - order: 2
+        resource_set_id: "database_files"
+        user_set_id: "admin_users"
+        process_set_id: "admin_processes"
+        actions: ["all_ops"]
+        effect:
+          type: "permit"
+          apply_key: true
+          audit: true
+        allow_browsing: true
+        
+      - order: 999
+        resource_set_id: "database_files"
+        actions: ["all_ops"]
+        effect:
+          type: "deny"
+          apply_key: false
+          audit: true
+        allow_browsing: false
+
+  - id: "document_policy"
+    name: "Sensitive Document Policy"
+    type: "ldt"
+    version: 1
+    key_id: "doc_encryption_key_2024"
+    learn_mode: false
+    description: "Controls access to sensitive documents"
+    rules:
+      - order: 1
+        resource_set_id: "sensitive_documents"
+        user_set_id: "authorized_users"
+        process_set_id: "office_applications"
+        actions: ["f_rd", "f_wr", "f_cre"]
+        effect:
+          type: "permit"
+          apply_key: true
+          audit: true
+        allow_browsing: true
+        
+      - order: 999
+        resource_set_id: "sensitive_documents"
+        actions: ["all_ops"]
+        effect:
+          type: "deny"
+          apply_key: false
+          audit: true
+        allow_browsing: false
+
+  - id: "application_policy"
+    name: "Application Data Policy"
+    type: "standard"  # No encryption, just access control
+    version: 1
+    learn_mode: false
+    description: "Controls access to application data"
+    rules:
+      - order: 1
+        resource_set_id: "application_data"
+        user_set_id: "application_users"
+        process_set_id: "application_processes"
+        actions: ["f_rd", "f_wr", "f_cre", "f_rm"]
+        effect:
+          type: "permit"
+          apply_key: false
+          audit: false
+        allow_browsing: true
+
+# User sets
+user_sets:
+  - id: "database_users"
+    name: "Database Users"
+    description: "Users allowed to access database files"
+    users:
+      - username: "mysql"
+        uid: 999
+        gid: 999
+      - username: "backup"
+        uid: 1001
+        gid: 1001
+        
+  - id: "admin_users"
+    name: "Administrative Users"
+    description: "System administrators"
+    users:
+      - username: "root"
+        uid: 0
+        gid: 0
+      - username: "sysadmin"
+        uid: 1000
+        gid: 1000
+        
+  - id: "authorized_users"
+    name: "Authorized Document Users"
+    description: "Users authorized to access sensitive documents"
+    users:
+      - username: "alice"
+        uid: 1002
+        gid: 1002
+      - username: "bob"
+        uid: 1003
+        gid: 1003
+      - username: "charlie"
+        uid: 1004
+        gid: 1004
+        
+  - id: "application_users"
+    name: "Application Users"
+    description: "Users running the application"
+    users:
+      - username: "appuser"
+        uid: 2000
+        gid: 2000
+
+# Process sets
+process_sets:
+  - id: "database_processes"
+    name: "Database Processes"
+    description: "Processes allowed to access database files"
+    processes:
+      - directory: "/usr/sbin"
+        file: "mysqld"
+      - directory: "/usr/bin"
+        file: "mysql"
+      - directory: "/usr/bin"
+        file: "mysqldump"
+      - directory: "/usr/bin"
+        file: "mariadb"
+        
+  - id: "admin_processes"
+    name: "Administrative Processes"
+    description: "Administrative tools"
+    processes:
+      - directory: "/bin"
+        file: "bash"
+      - directory: "/usr/bin"
+        file: "sudo"
+      - directory: "/usr/bin"
+        file: "vim"
+      - directory: "/usr/bin"
+        file: "nano"
+        
+  - id: "office_applications"
+    name: "Office Applications"
+    description: "Office productivity applications"
+    processes:
+      - directory: "/usr/bin"
+        file: "libreoffice"
+      - directory: "/opt/office"
+        file: "word"
+      - directory: "/usr/bin"
+        file: "gedit"
+        
+  - id: "application_processes"
+    name: "Application Processes"
+    description: "Main application processes"
+    processes:
+      - directory: "/opt/myapp/bin"
+        file: "myapp"
+      - directory: "/usr/bin"
+        file: "java"
+        signature: "sha256:abcd1234..."  # Optional code signing verification
+
+# Resource sets
+resource_sets:
+  - id: "database_files"
+    name: "Database Files"
+    description: "MySQL/MariaDB database files"
+    resources:
+      - directory: "/var/lib/mysql"
+        file: "*.ibd"
+        include_subfolders: true
+        file_system_type: "local"
+      - directory: "/var/lib/mysql"
+        file: "*.frm"
+        include_subfolders: true
+        file_system_type: "local"
+      - directory: "/var/lib/mysql"
+        file: "*.MYD"
+        include_subfolders: true
+        file_system_type: "local"
+      - directory: "/var/lib/mysql"
+        file: "*.MYI"
+        include_subfolders: true
+        file_system_type: "local"
+        
+  - id: "sensitive_documents"
+    name: "Sensitive Documents"
+    description: "Confidential document files"
+    resources:
+      - directory: "/data/sensitive"
+        file: "*"
+        include_subfolders: true
+        file_system_type: "local"
+        
+  - id: "application_data"
+    name: "Application Data Files"
+    description: "Application-specific data files"
+    resources:
+      - directory: "/opt/myapp/data"
+        file: "*.dat"
+        include_subfolders: true
+        file_system_type: "local"
+      - directory: "/opt/myapp/config"
+        file: "*.conf"
+        include_subfolders: false
+        file_system_type: "local"
+
+# Metadata
+last_modified: "2024-01-01T00:00:00Z"
+checksum: ""
