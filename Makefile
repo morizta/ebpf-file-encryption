@@ -1,215 +1,350 @@
-# eBPF File Encryption Agent Makefile
+# eBPF File Encryption Agent Makefile - Hybrid C/Go Architecture
 
-# Compiler and flags
-CC := clang
-CFLAGS := -O2 -g -Wall -Wextra -std=c99
-LDFLAGS := -lbpf -lelf -lz -lssl -lcrypto -lpthread
+# Version information
+VERSION ?= $(shell git describe --tags --always --dirty)
+BUILD_TIME ?= $(shell date -u '+%Y-%m-%d_%H:%M:%S')
+GIT_COMMIT ?= $(shell git rev-parse HEAD)
 
-# Directories
-SRC_DIR := src
-BUILD_DIR := build
-INCLUDE_DIR := include
-EBPF_DIR := $(SRC_DIR)/ebpf
-AGENT_DIR := $(SRC_DIR)/agent
-CRYPTO_DIR := $(SRC_DIR)/crypto
-POLICY_DIR := $(SRC_DIR)/policy
+# Go settings
+GOCMD = go
+GOBUILD = $(GOCMD) build
+GOCLEAN = $(GOCMD) clean
+GOTEST = $(GOCMD) test
+GOGET = $(GOCMD) get
+GOMOD = $(GOCMD) mod
 
-# eBPF specific
-BPFTOOL := bpftool
-CLANG := clang
-LLC := llc
+# C Compiler settings
+CC = clang
+CFLAGS = -O2 -g -Wall -Wextra -fPIC
+INCLUDES = -I./include -I/usr/include/bpf
 
-# Kernel headers (adjust path as needed)
-KERNEL_HEADERS := /usr/src/linux-headers-$(shell uname -r)
-LIBBPF_DIR := /usr/include
+# Libraries
+LIBS = -lbpf -lelf -lcrypto -ljson-c -lpthread
 
-# Include paths
-INCLUDES := -I$(INCLUDE_DIR) -I$(LIBBPF_DIR) -I$(KERNEL_HEADERS)/include -I$(KERNEL_HEADERS)/include/uapi -I$(KERNEL_HEADERS)/arch/x86/include -I$(KERNEL_HEADERS)/arch/x86/include/uapi
+# Build flags
+GO_LDFLAGS = -ldflags="-X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME) -X main.gitCommit=$(GIT_COMMIT)"
+CGO_ENABLED = 1
 
-# eBPF CFLAGS
-BPF_CFLAGS := -O2 -target bpf -D__BPF_TRACING__ -I/usr/include
+# Source directories
+SRC_DIR = src
+EBPF_SRC = $(SRC_DIR)/ebpf
+BRIDGE_SRC = internal/ebpf
+
+# Output directories
+BUILD_DIR = build
+BIN_DIR = $(BUILD_DIR)/bin
+OBJ_DIR = $(BUILD_DIR)/obj
+
+# Target files
+EBPF_PROGRAM = $(BIN_DIR)/test.bpf.o
+BRIDGE_LIB = $(BIN_DIR)/libebpf_bridge.so
+GO_AGENT = $(BIN_DIR)/ebpf-agent
+GO_CLI = $(BIN_DIR)/ebpf-cli
+GO_KEYGEN = $(BIN_DIR)/ebpf-keygen
 
 # Source files
-AGENT_SOURCES := $(AGENT_DIR)/main_standalone.c
-CRYPTO_SOURCES := $(CRYPTO_DIR)/crypto_client_standalone.c
-POLICY_SOURCES := $(POLICY_DIR)/policy_engine.c
+EBPF_SOURCES = $(wildcard $(EBPF_SRC)/*.c)
+BRIDGE_SOURCES = $(BRIDGE_SRC)/bridge.c
 
-# Object files
-AGENT_OBJECTS := $(BUILD_DIR)/main_standalone.o
-CRYPTO_OBJECTS := $(BUILD_DIR)/crypto_client_standalone.o
-POLICY_OBJECTS := $(BUILD_DIR)/policy_engine.o
+# Default target - build Go hybrid version
+all: directories $(EBPF_PROGRAM) $(BRIDGE_LIB) $(GO_AGENT) $(GO_CLI) $(GO_KEYGEN)
 
-# eBPF objects
-EBPF_SOURCE := $(EBPF_DIR)/test.bpf.c
-EBPF_OBJECT := $(BUILD_DIR)/file_monitor.bpf.o
-EBPF_SKEL := $(AGENT_DIR)/file_monitor.skel.h
+# Create directories
+directories:
+	@mkdir -p $(BUILD_DIR) $(BIN_DIR) $(OBJ_DIR)
 
-# Target executable
-TARGET := file-encryption-agent
+# eBPF program compilation (unchanged - keep in C for performance)
+$(EBPF_PROGRAM): $(EBPF_SOURCES)
+	@echo "🔨 Compiling eBPF program..."
+	$(CC) $(CFLAGS) -target bpf -c $(EBPF_SRC)/test.bpf.c -o $@
 
-# Test target (simple version without eBPF)
-test-agent: $(AGENT_DIR)/test_agent.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $< -o $(BUILD_DIR)/test-agent
-	@echo "Test agent built successfully"
+# C bridge library for CGO
+$(BRIDGE_LIB): $(BRIDGE_SOURCES)
+	@echo "🔨 Building C bridge library..."
+	$(CC) $(CFLAGS) $(INCLUDES) -shared -o $@ $^ $(LIBS)
 
-# Default target
-all: $(TARGET)
+# Go agent (main hybrid implementation)
+$(GO_AGENT): $(BRIDGE_LIB) mod-download
+	@echo "🚀 Building Go agent..."
+	CGO_ENABLED=$(CGO_ENABLED) CGO_LDFLAGS="-L$(BIN_DIR) -lebpf_bridge" \
+	$(GOBUILD) $(GO_LDFLAGS) -o $@ ./cmd/agent
 
-# Create build directory
-$(BUILD_DIR):
-	mkdir -p $(BUILD_DIR)
+# Go CLI tool
+$(GO_CLI): mod-download
+	@echo "🚀 Building Go CLI..."
+	CGO_ENABLED=0 $(GOBUILD) $(GO_LDFLAGS) -o $@ ./cmd/cli
 
-# Compile eBPF program
-$(EBPF_OBJECT): $(EBPF_SOURCE) | $(BUILD_DIR)
-	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
+# Go key generation tool
+$(GO_KEYGEN): mod-download
+	@echo "🚀 Building Go key generator..."
+	CGO_ENABLED=0 $(GOBUILD) $(GO_LDFLAGS) -o $@ ./cmd/keygen
 
-# Generate BPF skeleton header
-$(EBPF_SKEL): $(EBPF_OBJECT)
-	$(BPFTOOL) gen skeleton $< > $@
 
-# Compile agent main
-$(AGENT_OBJECTS): $(AGENT_SOURCES) $(EBPF_SKEL) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+# Go module management
+mod-download:
+	@echo "📦 Downloading Go modules..."
+	$(GOMOD) download
 
-# Compile crypto client
-$(CRYPTO_OBJECTS): $(CRYPTO_SOURCES) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+mod-tidy:
+	@echo "📦 Tidying Go modules..."
+	$(GOMOD) tidy
 
-# Compile policy engine
-$(POLICY_OBJECTS): $(POLICY_SOURCES) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+mod-vendor:
+	@echo "📦 Vendoring Go modules..."
+	$(GOMOD) vendor
 
-# Link final executable (simplified for standalone testing)
-$(TARGET): $(AGENT_OBJECTS) $(EBPF_OBJECT)
-	$(CC) $(AGENT_OBJECTS) -o $@ $(LDFLAGS)
-
-# Install target
-install: $(TARGET)
-	sudo cp $(TARGET) /usr/local/bin/
-	sudo chmod +x /usr/local/bin/$(TARGET)
-	sudo mkdir -p /etc/file-encryption
-	@echo "Installation complete. Configure /etc/file-encryption/config.json before running."
-
-# Uninstall target
-uninstall:
-	sudo rm -f /usr/local/bin/$(TARGET)
-	@echo "Uninstallation complete."
-
-# Clean build artifacts
-clean:
-	rm -rf $(BUILD_DIR)
-	rm -f $(EBPF_SKEL)
-	rm -f $(TARGET)
-
-# Clean and rebuild
-rebuild: clean all
-
-# Check dependencies
-check-deps:
-	@echo "Checking dependencies..."
-	@which clang > /dev/null || (echo "ERROR: clang not found. Install with: sudo apt install clang" && exit 1)
-	@which bpftool > /dev/null || (echo "ERROR: bpftool not found. Install with: sudo apt install linux-tools-generic" && exit 1)
-	@pkg-config --exists libbpf || (echo "ERROR: libbpf not found. Install with: sudo apt install libbpf-dev" && exit 1)
-	@pkg-config --exists openssl || (echo "ERROR: openssl not found. Install with: sudo apt install libssl-dev" && exit 1)
-	@test -d $(KERNEL_HEADERS) || (echo "ERROR: Kernel headers not found. Install with: sudo apt install linux-headers-$(shell uname -r)" && exit 1)
-	@echo "All dependencies found."
-
-# Setup development environment
-setup-dev:
-	sudo apt update
-	sudo apt install -y \
+# Install dependencies
+install-deps:
+	@echo "📦 Installing system dependencies..."
+	sudo apt-get update
+	sudo apt-get install -y \
 		clang \
 		llvm \
 		libbpf-dev \
+		libelf-dev \
 		libssl-dev \
-		linux-tools-generic \
+		libjson-c-dev \
 		linux-headers-$(shell uname -r) \
-		build-essential
-	@echo "Development environment setup complete."
+		pkg-config \
+		golang-1.23 \
+		golangci-lint \
+		jq
 
-# Run with sample configuration
-run-sample: $(TARGET)
-	@if [ ! -f config/config.json ]; then \
-		echo "Creating sample configuration..."; \
-		mkdir -p config; \
-		echo '{}' > config/config.json; \
-	fi
-	sudo ./$(TARGET) config/config.json
+install-go-deps: mod-download
+	@echo "📦 Installing Go tools..."
+	go install github.com/securecodewarrior/gosec/v2/cmd/gosec@latest
+	go install golang.org/x/vuln/cmd/govulncheck@latest
 
-# Test standalone mode (no server required)
-test-standalone: $(TARGET)
-	@echo "Testing standalone mode..."
-	@mkdir -p /tmp/test-encryption
-	@echo "Test data" > /tmp/test-encryption/test1.txt
-	@echo "Database content" > /tmp/test-encryption/database.db
-	sudo timeout 10 ./$(TARGET) config/test_config.json || true
-	@echo "Standalone test completed"
+# Setup development environment
+setup: install-deps install-go-deps
+	@echo "⚙️  Setting up development environment..."
+	sudo mkdir -p /etc/ebpf-agent
+	sudo mkdir -p /var/log/ebpf-agent
+	sudo mkdir -p /var/lib/ebpf-agent/guardpoints
+	sudo chown $(USER):$(USER) /var/log/ebpf-agent /var/lib/ebpf-agent
+	cp config/config.json /etc/ebpf-agent/ || true
+	cp config/policies.json /etc/ebpf-agent/ || true
 
-# Test eBPF program loading (requires root)
-test-ebpf: $(EBPF_OBJECT)
-	@echo "Testing eBPF program loading..."
-	sudo $(BPFTOOL) prog load $(EBPF_OBJECT) /sys/fs/bpf/file_monitor_test
-	sudo $(BPFTOOL) prog show pinned /sys/fs/bpf/file_monitor_test
-	sudo rm -f /sys/fs/bpf/file_monitor_test
-	@echo "eBPF program test passed."
+# Test targets
+test: test-unit test-integration test-benchmark
 
-# Show eBPF program info
-show-ebpf-info: $(EBPF_OBJECT)
-	$(BPFTOOL) prog dump xlated $(EBPF_OBJECT)
+test-unit:
+	@echo "🧪 Running Go unit tests..."
+	$(GOTEST) -v -race -timeout=30s ./...
 
-# Format code
-format:
-	find $(SRC_DIR) $(INCLUDE_DIR) -name "*.c" -o -name "*.h" | xargs clang-format -i
+test-integration: $(GO_AGENT) $(EBPF_PROGRAM)
+	@echo "🧪 Running integration tests..."
+	./scripts/test.sh integration
 
-# Static analysis
-analyze:
-	find $(SRC_DIR) -name "*.c" | xargs clang --analyze $(CFLAGS) $(INCLUDES)
+test-benchmark: $(GO_AGENT) $(EBPF_PROGRAM)
+	@echo "📊 Running performance benchmarks..."
+	./scripts/performance_comparison.sh
 
-# Generate documentation
+test-guardpoint: $(GO_AGENT) $(EBPF_PROGRAM)
+	@echo "🧪 Testing guardpoint functionality..."
+	./scripts/guardpoint_demo.sh
+
+test-mariadb: $(GO_AGENT) $(EBPF_PROGRAM)
+	@echo "🧪 Testing with MariaDB workload..."
+	./scripts/mariadb_guardpoint_test.sh
+
+test-user-sets: $(GO_AGENT) $(EBPF_PROGRAM)
+	@echo "🧪 Testing user sets..."
+	./scripts/user_set_test.sh
+
+test-process-sets: $(GO_AGENT) $(EBPF_PROGRAM)
+	@echo "🧪 Testing process sets..."
+	./scripts/process_set_test.sh
+
+# Code quality
+lint:
+	@echo "🔍 Running linters..."
+	golangci-lint run ./...
+	
+fmt:
+	@echo "🎨 Formatting Go code..."
+	$(GOCMD) fmt ./...
+
+vet:
+	@echo "🔍 Running go vet..."
+	$(GOCMD) vet ./...
+
+# Security scanning
+security-scan:
+	@echo "🛡️  Running security scan..."
+	gosec ./...
+	
+vulns:
+	@echo "🛡️  Checking for vulnerabilities..."
+	govulncheck ./...
+
+# Development utilities
+run: $(GO_AGENT) $(EBPF_PROGRAM)
+	@echo "🚀 Running hybrid Go agent..."
+	sudo LD_LIBRARY_PATH=$(BIN_DIR) $(GO_AGENT) --config config/config.json
+
+
+# Development mode (with hot reload)
+dev: $(GO_AGENT) $(EBPF_PROGRAM)
+	@echo "🔄 Running in development mode..."
+	sudo LD_LIBRARY_PATH=$(BIN_DIR) $(GO_AGENT) --config config/config.json --log-level debug
+
+# Generate configuration
+gen-config: $(GO_KEYGEN)
+	@echo "⚙️  Generating sample configuration..."
+	$(GO_KEYGEN) generate-config --output config/generated_config.yaml
+
+gen-keys: $(GO_KEYGEN)
+	@echo "🔑 Generating encryption keys..."
+	$(GO_KEYGEN) generate-keys --count 5 --output config/keys/
+
+# Production build
+production: CFLAGS += -O3 -DNDEBUG
+production: GO_LDFLAGS += -s -w
+production: clean all
+	@echo "🏭 Production build completed"
+
+# Docker targets
+docker-build:
+	@echo "🐳 Building Docker image..."
+	docker build -t ebpf-file-encryption:$(VERSION) .
+
+docker-run: docker-build
+	@echo "🐳 Running Docker container..."
+	docker run --rm --privileged --pid host \
+		-v /var/log/ebpf-agent:/var/log/ebpf-agent \
+		-v /etc/ebpf-agent:/etc/ebpf-agent \
+		ebpf-file-encryption:$(VERSION)
+
+# Debug targets
+debug: CFLAGS += -DDEBUG -g3 -O0
+debug: GO_LDFLAGS = -ldflags="-X main.version=$(VERSION)-debug"
+debug: clean all
+
+gdb: debug
+	@echo "🐛 Running with GDB..."
+	sudo gdb --args $(GO_AGENT) --config config/config.json
+
+
+# Profiling
+profile: $(GO_AGENT) $(EBPF_PROGRAM)
+	@echo "📊 Running with profiling..."
+	sudo LD_LIBRARY_PATH=$(BIN_DIR) $(GO_AGENT) --config config/config.json --enable-pprof
+
+# Installation
+install: $(GO_AGENT) $(GO_CLI) $(GO_KEYGEN) $(EBPF_PROGRAM)
+	@echo "📦 Installing agent..."
+	sudo install -m 755 $(GO_AGENT) /usr/local/bin/ebpf-agent
+	sudo install -m 755 $(GO_CLI) /usr/local/bin/ebpf-cli
+	sudo install -m 755 $(GO_KEYGEN) /usr/local/bin/ebpf-keygen
+	sudo install -m 644 $(EBPF_PROGRAM) /usr/local/lib/ebpf-agent/
+	sudo install -m 755 $(BRIDGE_LIB) /usr/local/lib/
+	sudo systemctl daemon-reload || true
+
+uninstall:
+	@echo "🗑️  Uninstalling agent..."
+	sudo rm -f /usr/local/bin/ebpf-agent
+	sudo rm -f /usr/local/bin/ebpf-cli
+	sudo rm -f /usr/local/bin/ebpf-keygen
+	sudo rm -rf /usr/local/lib/ebpf-agent/
+	sudo rm -f /usr/local/lib/libebpf_bridge.so
+
+# Service management
+service-install: install
+	@echo "🔧 Installing systemd service..."
+	sudo cp deployments/systemd/ebpf-agent.service /etc/systemd/system/
+	sudo systemctl daemon-reload
+	sudo systemctl enable ebpf-agent
+
+service-start:
+	@echo "▶️  Starting service..."
+	sudo systemctl start ebpf-agent
+
+service-stop:
+	@echo "⏹️  Stopping service..."
+	sudo systemctl stop ebpf-agent
+
+service-status:
+	@echo "📊 Service status:"
+	sudo systemctl status ebpf-agent
+
+# Clean targets
+clean:
+	@echo "🧹 Cleaning build artifacts..."
+	rm -rf $(BUILD_DIR)
+	$(GOCLEAN)
+
+clean-all: clean clean-logs
+	@echo "🧹 Deep cleaning..."
+	$(GOCLEAN) -cache
+	$(GOCLEAN) -modcache
+
+clean-logs:
+	@echo "🧹 Cleaning log files..."
+	sudo rm -f /var/log/ebpf-agent/*.log
+
+# Monitoring
+logs:
+	@echo "📋 Showing agent logs..."
+	sudo journalctl -u ebpf-agent -f
+
+metrics:
+	@echo "📊 Showing metrics (requires agent running)..."
+	curl -s http://localhost:9090/metrics
+
+health:
+	@echo "❤️  Checking health (requires agent running)..."
+	curl -s http://localhost:8080/health | jq .
+
+# Documentation
 docs:
-	doxygen Doxyfile
+	@echo "📚 Generating documentation..."
+	$(GOCMD) doc -all ./... > docs/api/go-api.md
 
-# Package for distribution
-package: $(TARGET)
-	mkdir -p dist/file-encryption-agent
-	cp $(TARGET) dist/file-encryption-agent/
-	cp README.md dist/file-encryption-agent/
-	cp -r config dist/file-encryption-agent/
-	cp -r scripts dist/file-encryption-agent/
-	tar -czf dist/file-encryption-agent.tar.gz -C dist file-encryption-agent
-	@echo "Package created: dist/file-encryption-agent.tar.gz"
-
-# Development build with debug symbols
-debug: CFLAGS += -DDEBUG -g3
-debug: $(TARGET)
-
-# Release build with optimizations
-release: CFLAGS += -DNDEBUG -O3
-release: $(TARGET)
-
-# Help target
+# Help
 help:
-	@echo "Available targets:"
-	@echo "  all          - Build the file encryption agent (default)"
-	@echo "  install      - Install the agent to /usr/local/bin"
-	@echo "  uninstall    - Remove the agent from /usr/local/bin"
-	@echo "  clean        - Clean build artifacts"
-	@echo "  rebuild      - Clean and rebuild"
-	@echo "  check-deps   - Check for required dependencies"
-	@echo "  setup-dev    - Install development dependencies"
-	@echo "  run-sample   - Run with sample configuration"
-	@echo "  test-ebpf    - Test eBPF program loading"
-	@echo "  show-ebpf-info - Show eBPF program information"
-	@echo "  format       - Format code with clang-format"
-	@echo "  analyze      - Run static analysis"
-	@echo "  docs         - Generate documentation"
-	@echo "  package      - Create distribution package"
-	@echo "  debug        - Build with debug symbols"
-	@echo "  release      - Build optimized release version"
-	@echo "  help         - Show this help message"
+	@echo "🚀 eBPF File Encryption Agent - Hybrid C/Go Architecture"
+	@echo ""
+	@echo "📋 Build Targets:"
+	@echo "  all              - Build Go agent (recommended)"
+	@echo "  production       - Production optimized build"
+	@echo "  debug            - Debug build with symbols"
+	@echo ""
+	@echo "📦 Dependencies:"
+	@echo "  install-deps     - Install system dependencies"
+	@echo "  install-go-deps  - Install Go dependencies"
+	@echo "  setup            - Complete development setup"
+	@echo ""
+	@echo "🧪 Testing:"
+	@echo "  test             - Run all tests"
+	@echo "  test-unit        - Run Go unit tests"
+	@echo "  test-integration - Run integration tests"
+	@echo "  test-benchmark   - Performance benchmarks"
+	@echo "  test-guardpoint  - Test guardpoint functionality"
+	@echo "  test-mariadb     - Test with MariaDB workload"
+	@echo ""
+	@echo "🚀 Running:"
+	@echo "  run              - Run Go agent"
+	@echo "  dev              - Run in development mode"
+	@echo ""
+	@echo "🔧 Tools:"
+	@echo "  gen-config       - Generate sample configuration"
+	@echo "  gen-keys         - Generate encryption keys"
+	@echo "  profile          - Run with profiling enabled"
+	@echo ""
+	@echo "📦 Installation:"
+	@echo "  install          - Install to system"
+	@echo "  service-install  - Install systemd service"
+	@echo "  service-start    - Start service"
+	@echo "  service-stop     - Stop service"
+	@echo ""
+	@echo "🔍 Monitoring:"
+	@echo "  logs             - Show agent logs"
+	@echo "  metrics          - Show Prometheus metrics"
+	@echo "  health           - Check agent health"
+	@echo ""
+	@echo "🧹 Maintenance:"
+	@echo "  clean            - Clean build artifacts"
+	@echo "  clean-all        - Deep clean (including Go cache)"
 
-# Declare phony targets
-.PHONY: all install uninstall clean rebuild check-deps setup-dev run-sample test-ebpf show-ebpf-info format analyze docs package debug release help
-
-# Default goal
-.DEFAULT_GOAL := all
+.PHONY: all legacy directories install-deps install-go-deps setup test test-unit test-integration test-benchmark test-guardpoint test-mariadb run run-legacy dev gen-config gen-keys production debug profile install service-install service-start service-stop logs metrics health clean clean-all help
