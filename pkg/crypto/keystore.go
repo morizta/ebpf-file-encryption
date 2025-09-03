@@ -6,8 +6,8 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -442,13 +442,48 @@ func (ks *KeyStore) cacheCleanupLoop() {
 
 // generateOrLoadKEK generates or loads the Key Encryption Key
 func generateOrLoadKEK(config *KeyStoreConfig) ([]byte, error) {
-	// In production, this would load from secure storage or HSM
-	// For now, derive from a passphrase
-	passphrase := []byte("temporary-kek-passphrase") // TODO: Load from secure source
-	salt := []byte("ebpf-file-encryption-salt")
+	// Try multiple secure sources in order of preference
 	
-	kek := pbkdf2.Key(passphrase, salt, config.KeyDerivationIters, 32, sha256.New)
-	return kek, nil
+	// 1. Environment variable (for container deployments)
+	if envPassphrase := os.Getenv("EBPF_KEK_PASSPHRASE"); envPassphrase != "" {
+		salt := []byte("ebpf-file-encryption-salt")
+		kek := pbkdf2.Key([]byte(envPassphrase), salt, config.KeyDerivationIters, 32, sha256.New)
+		return kek, nil
+	}
+	
+	// 2. File-based passphrase (for secure file systems)
+	if passphraseFile := os.Getenv("EBPF_KEK_FILE"); passphraseFile != "" {
+		data, err := os.ReadFile(passphraseFile)
+		if err == nil {
+			// Remove trailing newline if present
+			passphrase := data
+			if len(passphrase) > 0 && passphrase[len(passphrase)-1] == '\n' {
+				passphrase = passphrase[:len(passphrase)-1]
+			}
+			salt := []byte("ebpf-file-encryption-salt")
+			kek := pbkdf2.Key(passphrase, salt, config.KeyDerivationIters, 32, sha256.New)
+			secureWipe(data) // Clear file data from memory
+			return kek, nil
+		}
+	}
+	
+	// 3. HSM or KMS (when available)
+	if config.ProviderType != "local" {
+		// This would integrate with external key management systems
+		// For now, return an error to force secure configuration
+		return nil, fmt.Errorf("external key provider '%s' not yet implemented - use EBPF_KEK_PASSPHRASE or EBPF_KEK_FILE", config.ProviderType)
+	}
+	
+	// 4. Fallback for development only
+	if os.Getenv("EBPF_DEV_MODE") == "true" {
+		fmt.Fprintf(os.Stderr, "⚠️  WARNING: Using development KEK - NOT FOR PRODUCTION\n")
+		passphrase := []byte("development-kek-passphrase-not-secure")
+		salt := []byte("ebpf-file-encryption-salt")
+		kek := pbkdf2.Key(passphrase, salt, config.KeyDerivationIters, 32, sha256.New)
+		return kek, nil
+	}
+	
+	return nil, fmt.Errorf("no secure KEK source configured - set EBPF_KEK_PASSPHRASE, EBPF_KEK_FILE, or EBPF_DEV_MODE=true")
 }
 
 // secureWipe overwrites sensitive data in memory
@@ -499,4 +534,24 @@ func (ks *KeyStore) Close() error {
 	
 	ks.logger.Info("Key store closed")
 	return nil
+}
+
+// Provider implementations (placeholder implementations for now)
+
+// NewVaultProvider creates a HashiCorp Vault key provider
+func NewVaultProvider(config interface{}) (KeyProvider, error) {
+	// TODO: Implement Vault provider
+	return nil, fmt.Errorf("Vault provider not yet implemented")
+}
+
+// NewKMSProvider creates a cloud KMS key provider 
+func NewKMSProvider(config interface{}) (KeyProvider, error) {
+	// TODO: Implement KMS provider
+	return nil, fmt.Errorf("KMS provider not yet implemented")
+}
+
+// NewLocalProvider creates a local file-based key provider
+func NewLocalProvider(config interface{}) (KeyProvider, error) {
+	// TODO: Implement local file provider
+	return nil, fmt.Errorf("Local file provider not yet implemented")
 }

@@ -10,6 +10,7 @@ type Config struct {
 	Agent          AgentConfig    `json:"agent" yaml:"agent"`
 	Security       SecurityConfig `json:"security" yaml:"security"`
 	KeyManagement  KeyConfig      `json:"key_management" yaml:"key_management"`
+	FUSE           FUSEConfig     `json:"fuse" yaml:"fuse"`
 	GuardPoints    []GuardPoint   `json:"guard_points" yaml:"guard_points"`
 	Policies       []Policy       `json:"policies" yaml:"policies"`
 	UserSets       []UserSet      `json:"user_sets" yaml:"user_sets"`
@@ -70,6 +71,19 @@ type HSMConfig struct {
 	LibraryPath string `json:"library_path" yaml:"library_path"`
 	SlotID      int    `json:"slot_id" yaml:"slot_id"`
 	Pin         string `json:"pin" yaml:"pin"` // Should be encrypted
+}
+
+// FUSEConfig contains FUSE filesystem configuration
+type FUSEConfig struct {
+	Enabled      bool   `json:"enabled" yaml:"enabled"`
+	MountPoint   string `json:"mount_point" yaml:"mount_point"`
+	BackingDir   string `json:"backing_dir" yaml:"backing_dir"`
+	AllowOther   bool   `json:"allow_other" yaml:"allow_other"`
+	AllowRoot    bool   `json:"allow_root" yaml:"allow_root"`
+	DefaultPerms bool   `json:"default_perms" yaml:"default_perms"`
+	DirectIO     bool   `json:"direct_io" yaml:"direct_io"`
+	Debug        bool   `json:"debug" yaml:"debug"`
+	LogLevel     string `json:"log_level" yaml:"log_level"`
 }
 
 // GuardPoint represents a protected directory (like Thales CTE)
@@ -148,6 +162,11 @@ const (
 	ActionKeyOp  Action = "key_op"
 	ActionAllOps Action = "all_ops"
 )
+
+// String returns the string representation of an Action
+func (a Action) String() string {
+	return string(a)
+}
 
 // Effect defines the rule effect
 type Effect struct {

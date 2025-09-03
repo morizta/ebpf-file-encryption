@@ -1,0 +1,248 @@
+version: "1.0"
+
+agent:
+  name: "ebpf-file-encryption-agent"
+  log_level: "debug"
+  log_path: "/tmp/ebpf-agent/agent.log"
+  worker_threads: 16
+  event_buffer_size: 512
+  heartbeat_interval: "30s"
+
+security:
+  enable_audit: true
+  audit_path: "/tmp/ebpf-agent/audit.log"
+  encrypt_config: false
+  tls_enabled: false
+
+key_management:
+  provider: "local"
+  cache_enabled: true
+  cache_size: 100
+  cache_ttl: "1h"
+  key_rotation: false
+  rotation_interval: "24h"
+
+# FUSE transparent encryption configuration
+fuse:
+  enabled: true
+  mount_point: "/tmp/encrypted"
+  backing_dir: "/tmp/encrypted-storage"
+  allow_other: true
+  allow_root: false
+  default_perms: true
+  direct_io: false
+  debug: true
+  log_level: "debug"
+
+# Guard points for different user access levels
+guard_points:
+  - id: "gp-admin-only"
+    name: "Admin Only Files"
+    path: "/tmp/encrypted/admin"
+    policy_id: "admin-only-policy"
+    enabled: true
+    mount_type: "fuse"
+    description: "Files only ntoi (admin) can access"
+    
+  - id: "gp-shared-docs"
+    name: "Shared Documents"
+    path: "/tmp/encrypted/shared"
+    policy_id: "shared-access-policy"
+    enabled: true
+    mount_type: "fuse"
+    description: "Files that testuser1 and testuser2 can read"
+    
+  - id: "gp-testuser1-private"
+    name: "TestUser1 Private"
+    path: "/tmp/encrypted/testuser1"
+    policy_id: "testuser1-policy"
+    enabled: true
+    mount_type: "fuse"
+    description: "Private files for testuser1"
+
+# User-specific encryption policies
+policies:
+  - id: "admin-only-policy"
+    name: "Admin Only Access"
+    type: "encryption"
+    version: 1
+    key_id: "admin-key-2024"
+    learn_mode: false
+    description: "Only admin (ntoi) can access these files"
+    rules:
+      - conditions:
+          - type: "user_set"
+            value: "admin-users"
+        actions:
+          - type: "file_read"
+            effect: "permit_with_decryption"
+          - type: "file_write"
+            effect: "permit_with_encryption"
+          - type: "file_create"
+            effect: "permit_with_encryption"
+        audit_enabled: true
+      - conditions:
+          - type: "default"
+        actions:
+          - type: "*"
+            effect: "deny"
+        audit_enabled: true
+
+  - id: "shared-access-policy"
+    name: "Shared Document Access"
+    type: "encryption"
+    version: 1
+    key_id: "shared-key-2024"
+    learn_mode: false
+    description: "Shared files for testuser1 and testuser2"
+    rules:
+      - conditions:
+          - type: "user_set"
+            value: "test-users"
+        actions:
+          - type: "file_read"
+            effect: "permit_with_decryption"
+          - type: "file_write"
+            effect: "permit_with_encryption"
+        audit_enabled: true
+      - conditions:
+          - type: "user_set"
+            value: "admin-users"
+        actions:
+          - type: "*"
+            effect: "permit_with_encryption"
+        audit_enabled: true
+      - conditions:
+          - type: "default"
+        actions:
+          - type: "*"
+            effect: "deny"
+        audit_enabled: true
+
+  - id: "testuser1-policy"
+    name: "TestUser1 Private Files"
+    type: "encryption"
+    version: 1
+    key_id: "testuser1-key-2024"
+    learn_mode: false
+    description: "Private files for testuser1 only"
+    rules:
+      - conditions:
+          - type: "user_name"
+            value: "testuser1"
+        actions:
+          - type: "*"
+            effect: "permit_with_encryption"
+        audit_enabled: true
+      - conditions:
+          - type: "user_set"
+            value: "admin-users"
+        actions:
+          - type: "*"
+            effect: "permit_with_encryption"
+        audit_enabled: true
+      - conditions:
+          - type: "default"
+        actions:
+          - type: "*"
+            effect: "deny"
+        audit_enabled: true
+
+# User sets defining access groups
+user_sets:
+  - id: "admin-users"
+    name: "System Administrators"
+    description: "Users with full system access"
+    members:
+      - type: "user"
+        value: "ntoi"
+      - type: "user"
+        value: "root"
+
+  - id: "test-users"
+    name: "Test Users"
+    description: "Standard test users with limited access"
+    members:
+      - type: "user"
+        value: "testuser1"
+      - type: "user"
+        value: "testuser2"
+
+  - id: "all-authorized-users"
+    name: "All Authorized Users"
+    description: "All users who can access the system"
+    members:
+      - type: "user_set"
+        value: "admin-users"
+      - type: "user_set"
+        value: "test-users"
+
+# Process sets for authorized applications
+process_sets:
+  - id: "text-editors"
+    name: "Text Editors"
+    description: "Authorized text editing applications"
+    members:
+      - type: "process_name"
+        value: "nano"
+      - type: "process_name"
+        value: "vi"
+      - type: "process_name"
+        value: "vim"
+      - type: "process_name"
+        value: "emacs"
+      - type: "process_name"
+        value: "cat"
+      - type: "process_name"
+        value: "less"
+      - type: "process_name"
+        value: "more"
+
+  - id: "file-utilities"
+    name: "File Utilities"
+    description: "Basic file operation utilities"
+    members:
+      - type: "process_name"
+        value: "cp"
+      - type: "process_name"
+        value: "mv"
+      - type: "process_name"
+        value: "ls"
+      - type: "process_name"
+        value: "find"
+      - type: "process_path"
+        value: "/usr/bin/*"
+      - type: "process_path"
+        value: "/bin/*"
+
+# Resource sets for different file types
+resource_sets:
+  - id: "document-files"
+    name: "Document Files"
+    description: "Standard document file types"
+    members:
+      - type: "file_extension"
+        value: "*.txt"
+      - type: "file_extension"
+        value: "*.doc"
+      - type: "file_extension"
+        value: "*.docx"
+      - type: "file_extension"
+        value: "*.pdf"
+
+  - id: "sensitive-files"
+    name: "Sensitive File Types"
+    description: "Files requiring extra security"
+    members:
+      - type: "file_extension"
+        value: "*.key"
+      - type: "file_extension"
+        value: "*.pem"
+      - type: "file_extension"
+        value: "*.p12"
+      - type: "file_pattern"
+        value: "*secret*"
+      - type: "file_pattern"
+        value: "*password*"
+      - type: "file_pattern"
+        value: "*credential*"

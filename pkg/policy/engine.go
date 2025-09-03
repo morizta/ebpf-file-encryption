@@ -29,7 +29,7 @@ type Engine struct {
 	cache *lru.Cache[string, *EvaluationResult]
 	
 	// Configuration
-	config *EngineConfig
+	engineConfig *EngineConfig
 	
 	// Logger
 	logger *zap.Logger
@@ -105,8 +105,8 @@ type EngineMetrics struct {
 }
 
 // NewEngine creates a new policy engine
-func NewEngine(config *EngineConfig, logger *zap.Logger) (*Engine, error) {
-	cache, err := lru.New[string, *EvaluationResult](config.CacheSize)
+func NewEngine(engineConfig *EngineConfig, logger *zap.Logger) (*Engine, error) {
+	cache, err := lru.New[string, *EvaluationResult](engineConfig.CacheSize)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create cache")
 	}
@@ -118,7 +118,7 @@ func NewEngine(config *EngineConfig, logger *zap.Logger) (*Engine, error) {
 		processSets:  make(map[string]*config.ProcessSet),
 		resourceSets: make(map[string]*config.ResourceSet),
 		cache:        cache,
-		config:       config,
+		engineConfig: engineConfig,
 		logger:       logger,
 		metrics:      &EngineMetrics{},
 	}
@@ -218,7 +218,7 @@ func (e *Engine) Evaluate(ctx context.Context, req *EvaluationRequest) (*Evaluat
 			Decision:  DecisionPermit,
 			CacheKey:  cacheKey,
 			Timestamp: time.Now(),
-			TTL:       e.config.CacheTTL,
+			TTL:       e.engineConfig.CacheTTL,
 		}, nil
 	}
 	
@@ -240,7 +240,7 @@ func (e *Engine) Evaluate(ctx context.Context, req *EvaluationRequest) (*Evaluat
 	
 	result.CacheKey = cacheKey
 	result.Timestamp = time.Now()
-	result.TTL = e.config.CacheTTL
+	result.TTL = e.engineConfig.CacheTTL
 	
 	// Update metrics
 	switch result.Decision {
@@ -382,7 +382,7 @@ func (e *Engine) checkResourceSet(setID string, filePath string) (bool, error) {
 		
 		// Check file pattern
 		if resource.File == "*" {
-			return true
+			return true, nil
 		}
 		
 		matched, err := filepath.Match(resource.File, filepath.Base(filePath))
@@ -396,7 +396,7 @@ func (e *Engine) checkResourceSet(setID string, filePath string) (bool, error) {
 			hasSubfolders := filepath.Dir(relPath) != "."
 			
 			if !hasSubfolders || resource.IncludeSubfolders {
-				return true
+				return true, nil
 			}
 		}
 	}
@@ -416,7 +416,7 @@ func (e *Engine) checkUserSet(setID string, userID int, username string) (bool, 
 	
 	for _, user := range userSet.Users {
 		if user.UID == userID || user.Username == username {
-			return true
+			return true, nil
 		}
 	}
 	
@@ -438,7 +438,7 @@ func (e *Engine) checkProcessSet(setID string, processPath string, processName s
 		expectedPath := filepath.Join(process.Directory, process.File)
 		if processPath == expectedPath || filepath.Base(processPath) == process.File {
 			// TODO: Verify signature if specified
-			return true
+			return true, nil
 		}
 	}
 	

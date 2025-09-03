@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -75,7 +77,7 @@ const (
 	PriorityCritical
 )
 
-// PoolMetrics tracks worker pool performance
+// PoolMetrics tracks worker pool performance (internal atomic counters)
 type PoolMetrics struct {
 	TasksSubmitted   atomic.Uint64
 	TasksCompleted   atomic.Uint64
@@ -84,6 +86,17 @@ type PoolMetrics struct {
 	ActiveWorkers    atomic.Int32
 	AverageLatency   atomic.Uint64 // in microseconds
 	QueueDepth       atomic.Int32
+}
+
+// PoolMetricsSnapshot for external consumption
+type PoolMetricsSnapshot struct {
+	TasksSubmitted uint64
+	TasksCompleted uint64
+	TasksFailed    uint64
+	TasksQueued    uint64
+	ActiveWorkers  int32
+	AverageLatency uint64
+	QueueDepth     int32
 }
 
 // NewPool creates a new worker pool
@@ -345,8 +358,8 @@ func (p *Pool) logMetrics() {
 }
 
 // GetMetrics returns current pool metrics
-func (p *Pool) GetMetrics() PoolMetrics {
-	return PoolMetrics{
+func (p *Pool) GetMetrics() PoolMetricsSnapshot {
+	return PoolMetricsSnapshot{
 		TasksSubmitted: p.metrics.TasksSubmitted.Load(),
 		TasksCompleted: p.metrics.TasksCompleted.Load(),
 		TasksFailed:    p.metrics.TasksFailed.Load(),
@@ -355,15 +368,4 @@ func (p *Pool) GetMetrics() PoolMetrics {
 		AverageLatency: p.metrics.AverageLatency.Load(),
 		QueueDepth:     p.metrics.QueueDepth.Load(),
 	}
-}
-
-// PoolMetrics for external consumption
-type PoolMetrics struct {
-	TasksSubmitted uint64
-	TasksCompleted uint64
-	TasksFailed    uint64
-	TasksQueued    uint64
-	ActiveWorkers  int32
-	AverageLatency uint64
-	QueueDepth     int32
 }

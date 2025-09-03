@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 // Minimal test eBPF program for file encryption agent
 
-#define __u32 unsigned int
-#define __u64 unsigned long long
-
+#include "common.h"
 #include <bpf/bpf_helpers.h>
+#include <bpf/bpf_tracing.h>
 
 char _license[] SEC("license") = "GPL";
 

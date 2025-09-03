@@ -16,10 +16,10 @@ GOMOD = $(GOCMD) mod
 # C Compiler settings
 CC = clang
 CFLAGS = -O2 -g -Wall -Wextra -fPIC
-INCLUDES = -I./include -I/usr/include/bpf
+INCLUDES = -I./include -I/usr/include -I/usr/src/linux-headers-$(shell uname -r)/arch/x86/include -I/usr/src/linux-headers-$(shell uname -r)/arch/x86/include/generated
 
 # Libraries
-LIBS = -lbpf -lelf -lcrypto -ljson-c -lpthread
+LIBS = -lbpf -lelf -lcrypto -ljson-c -lpthread -lfuse3
 
 # Build flags
 GO_LDFLAGS = -ldflags="-X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME) -X main.gitCommit=$(GIT_COMMIT)"
@@ -37,6 +37,7 @@ OBJ_DIR = $(BUILD_DIR)/obj
 
 # Target files
 EBPF_PROGRAM = $(BIN_DIR)/test.bpf.o
+EBPF_MONITOR = $(BIN_DIR)/file_monitor.bpf.o
 BRIDGE_LIB = $(BIN_DIR)/libebpf_bridge.so
 GO_AGENT = $(BIN_DIR)/ebpf-agent
 GO_CLI = $(BIN_DIR)/ebpf-cli
@@ -47,16 +48,21 @@ EBPF_SOURCES = $(wildcard $(EBPF_SRC)/*.c)
 BRIDGE_SOURCES = $(BRIDGE_SRC)/bridge.c
 
 # Default target - build Go hybrid version
-all: directories $(EBPF_PROGRAM) $(BRIDGE_LIB) $(GO_AGENT) $(GO_CLI) $(GO_KEYGEN)
+all: directories $(EBPF_PROGRAM) $(EBPF_MONITOR) $(BRIDGE_LIB) $(GO_AGENT) $(GO_CLI) $(GO_KEYGEN)
 
 # Create directories
 directories:
 	@mkdir -p $(BUILD_DIR) $(BIN_DIR) $(OBJ_DIR)
 
 # eBPF program compilation (unchanged - keep in C for performance)
-$(EBPF_PROGRAM): $(EBPF_SOURCES)
-	@echo "🔨 Compiling eBPF program..."
+$(EBPF_PROGRAM): $(EBPF_SRC)/test.bpf.c
+	@echo "🔨 Compiling test eBPF program..."
 	$(CC) $(CFLAGS) -target bpf -c $(EBPF_SRC)/test.bpf.c -o $@
+
+# File monitor eBPF program
+$(EBPF_MONITOR): $(EBPF_SRC)/file_monitor_simple.bpf.c
+	@echo "🔨 Compiling file monitor eBPF program..."
+	$(CC) $(CFLAGS) -target bpf -c $(EBPF_SRC)/file_monitor_simple.bpf.c -o $@
 
 # C bridge library for CGO
 $(BRIDGE_LIB): $(BRIDGE_SOURCES)
@@ -104,6 +110,8 @@ install-deps:
 		libelf-dev \
 		libssl-dev \
 		libjson-c-dev \
+		libfuse3-dev \
+		fuse3 \
 		linux-headers-$(shell uname -r) \
 		pkg-config \
 		golang-1.23 \
@@ -121,9 +129,12 @@ setup: install-deps install-go-deps
 	sudo mkdir -p /etc/ebpf-agent
 	sudo mkdir -p /var/log/ebpf-agent
 	sudo mkdir -p /var/lib/ebpf-agent/guardpoints
-	sudo chown $(USER):$(USER) /var/log/ebpf-agent /var/lib/ebpf-agent
-	cp config/config.json /etc/ebpf-agent/ || true
-	cp config/policies.json /etc/ebpf-agent/ || true
+	sudo mkdir -p /tmp/ebpf-agent
+	sudo mkdir -p /tmp/encrypted
+	sudo mkdir -p /tmp/encrypted-storage
+	sudo chown $(USER):$(USER) /var/log/ebpf-agent /var/lib/ebpf-agent /tmp/ebpf-agent /tmp/encrypted /tmp/encrypted-storage
+	cp config/test_users_config.yaml /etc/ebpf-agent/config.yaml || true
+	cp config/fuse_config.yaml /etc/ebpf-agent/ || true
 
 # Test targets
 test: test-unit test-integration test-benchmark
@@ -181,13 +192,13 @@ vulns:
 # Development utilities
 run: $(GO_AGENT) $(EBPF_PROGRAM)
 	@echo "🚀 Running hybrid Go agent..."
-	sudo LD_LIBRARY_PATH=$(BIN_DIR) $(GO_AGENT) --config config/config.json
+	sudo LD_LIBRARY_PATH=$(BIN_DIR) $(GO_AGENT) --config config/test_users_config.yaml
 
 
 # Development mode (with hot reload)
 dev: $(GO_AGENT) $(EBPF_PROGRAM)
 	@echo "🔄 Running in development mode..."
-	sudo LD_LIBRARY_PATH=$(BIN_DIR) $(GO_AGENT) --config config/config.json --log-level debug
+	sudo LD_LIBRARY_PATH=$(BIN_DIR) $(GO_AGENT) --config config/test_users_config.yaml --log-level debug
 
 # Generate configuration
 gen-config: $(GO_KEYGEN)
@@ -223,13 +234,13 @@ debug: clean all
 
 gdb: debug
 	@echo "🐛 Running with GDB..."
-	sudo gdb --args $(GO_AGENT) --config config/config.json
+	sudo gdb --args $(GO_AGENT) --config config/test_users_config.yaml
 
 
 # Profiling
 profile: $(GO_AGENT) $(EBPF_PROGRAM)
 	@echo "📊 Running with profiling..."
-	sudo LD_LIBRARY_PATH=$(BIN_DIR) $(GO_AGENT) --config config/config.json --enable-pprof
+	sudo LD_LIBRARY_PATH=$(BIN_DIR) $(GO_AGENT) --config config/test_users_config.yaml --enable-pprof
 
 # Installation
 install: $(GO_AGENT) $(GO_CLI) $(GO_KEYGEN) $(EBPF_PROGRAM)
@@ -272,16 +283,35 @@ service-status:
 clean:
 	@echo "🧹 Cleaning build artifacts..."
 	rm -rf $(BUILD_DIR)
+	rm -f *.o *.so
 	$(GOCLEAN)
 
-clean-all: clean clean-logs
+clean-all: clean clean-logs clean-test
 	@echo "🧹 Deep cleaning..."
 	$(GOCLEAN) -cache
 	$(GOCLEAN) -modcache
+	rm -rf vendor/
 
 clean-logs:
 	@echo "🧹 Cleaning log files..."
-	sudo rm -f /var/log/ebpf-agent/*.log
+	sudo rm -rf /var/log/ebpf-agent/*.log
+	sudo rm -rf /tmp/ebpf-agent/*.log
+	rm -f *.log
+
+clean-test:
+	@echo "🧹 Cleaning test directories..."
+	sudo rm -rf /tmp/encrypted/*
+	sudo rm -rf /tmp/encrypted-storage/*
+	sudo rm -rf /tmp/manual-crypto-test/
+	sudo rm -rf /tmp/testguardpoint*/
+	sudo rm -rf /tmp/mariadb_test_guardpoint/
+
+clean-fuse:
+	@echo "🧹 Cleaning FUSE mounts and directories..."
+	-sudo umount /tmp/encrypted 2>/dev/null || true
+	-sudo fusermount3 -u /tmp/encrypted 2>/dev/null || true
+	sudo rm -rf /tmp/encrypted/*
+	sudo rm -rf /tmp/encrypted-storage/*
 
 # Monitoring
 logs:
@@ -346,5 +376,8 @@ help:
 	@echo "🧹 Maintenance:"
 	@echo "  clean            - Clean build artifacts"
 	@echo "  clean-all        - Deep clean (including Go cache)"
+	@echo "  clean-logs       - Clean log files"
+	@echo "  clean-test       - Clean test directories"
+	@echo "  clean-fuse       - Clean FUSE mounts and directories"
 
-.PHONY: all legacy directories install-deps install-go-deps setup test test-unit test-integration test-benchmark test-guardpoint test-mariadb run run-legacy dev gen-config gen-keys production debug profile install service-install service-start service-stop logs metrics health clean clean-all help
+.PHONY: all directories install-deps install-go-deps setup test test-unit test-integration test-benchmark test-guardpoint test-mariadb test-user-sets test-process-sets run dev gen-config gen-keys production debug gdb profile install uninstall service-install service-start service-stop service-status logs metrics health clean clean-all clean-logs clean-test clean-fuse docker-build docker-run docs help

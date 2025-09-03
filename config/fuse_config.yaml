@@ -1,0 +1,161 @@
+version: "1.0"
+
+agent:
+  name: "ebpf-file-encryption-agent"
+  log_level: "info"
+  log_path: "/var/log/ebpf-agent/agent.log"
+  worker_threads: 64
+  event_buffer_size: 1024
+  heartbeat_interval: "30s"
+
+security:
+  enable_audit: true
+  audit_path: "/var/log/ebpf-agent/audit.log"
+  encrypt_config: false
+  tls_enabled: false
+
+key_management:
+  provider: "local"
+  cache_enabled: true
+  cache_size: 1000
+  cache_ttl: "1h"
+  key_rotation: false
+  rotation_interval: "24h"
+
+# FUSE transparent encryption configuration
+fuse:
+  enabled: true
+  mount_point: "/encrypted"
+  backing_dir: "/var/lib/ebpf-agent/encrypted-storage"
+  allow_other: true
+  allow_root: false
+  default_perms: true
+  direct_io: false
+  debug: false
+  log_level: "info"
+
+# Guard points define directories to monitor/encrypt
+guard_points:
+  - id: "gp-sensitive-data"
+    name: "Sensitive Data"
+    path: "/encrypted/sensitive"
+    policy_id: "encrypt-all-policy"
+    enabled: true
+    mount_type: "fuse"
+    description: "All sensitive data files"
+    
+  - id: "gp-database"
+    name: "Database Files"
+    path: "/encrypted/databases"
+    policy_id: "database-encryption-policy"
+    enabled: true
+    mount_type: "fuse"
+    description: "Database files requiring encryption"
+
+# Encryption policies
+policies:
+  - id: "encrypt-all-policy"
+    name: "Encrypt All Files"
+    type: "encryption"
+    version: 1
+    key_id: "default-key-2024"
+    learn_mode: false
+    description: "Encrypt all files in this guard point"
+    rules:
+      - conditions:
+          - type: "process_set"
+            value: "authorized-processes"
+          - type: "user_set" 
+            value: "authorized-users"
+        actions:
+          - type: "file_read"
+            effect: "permit_with_decryption"
+          - type: "file_write"
+            effect: "permit_with_encryption"
+          - type: "file_create"
+            effect: "permit_with_encryption"
+        audit_enabled: true
+      - conditions:
+          - type: "default"
+        actions:
+          - type: "*"
+            effect: "deny"
+        audit_enabled: true
+
+  - id: "database-encryption-policy"
+    name: "Database Encryption Policy"
+    type: "encryption"
+    version: 1
+    key_id: "database-key-2024"
+    learn_mode: false
+    description: "Specialized policy for database files"
+    rules:
+      - conditions:
+          - type: "file_extension"
+            value: ["*.db", "*.sql", "*.mdb"]
+          - type: "process_set"
+            value: "database-processes"
+        actions:
+          - type: "file_read"
+            effect: "permit_with_decryption"
+          - type: "file_write"
+            effect: "permit_with_encryption"
+        audit_enabled: true
+
+# User sets define authorized users
+user_sets:
+  - id: "authorized-users"
+    name: "Authorized Users"
+    description: "Users allowed to access encrypted files"
+    members:
+      - type: "user"
+        value: "admin"
+      - type: "user" 
+        value: "developer"
+      - type: "group"
+        value: "encryption-users"
+
+# Process sets define authorized processes
+process_sets:
+  - id: "authorized-processes"
+    name: "Authorized Processes"
+    description: "Processes allowed to access encrypted files"
+    members:
+      - type: "process_name"
+        value: "editor"
+      - type: "process_name"
+        value: "cat"
+      - type: "process_name"
+        value: "less"
+      - type: "process_path"
+        value: "/usr/bin/vi*"
+        
+  - id: "database-processes"
+    name: "Database Processes"
+    description: "Database-related processes"
+    members:
+      - type: "process_name"
+        value: "mysql"
+      - type: "process_name"
+        value: "mysqld"
+      - type: "process_name"
+        value: "postgres"
+      - type: "process_path"
+        value: "/usr/bin/mariadb*"
+
+# Resource sets define file patterns
+resource_sets:
+  - id: "sensitive-files"
+    name: "Sensitive File Types"
+    description: "File types that require encryption"
+    members:
+      - type: "file_extension"
+        value: "*.key"
+      - type: "file_extension" 
+        value: "*.pem"
+      - type: "file_extension"
+        value: "*.p12"
+      - type: "file_pattern"
+        value: "*secret*"
+      - type: "file_pattern"
+        value: "*credential*"

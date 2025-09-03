@@ -2,246 +2,317 @@ package main
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"fmt"
+	"io"
+	"log"
 	"os"
-	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
-	"time"
 
-	"github.com/morizta/ebpf-file-encryption/internal/agent"
-	"github.com/morizta/ebpf-file-encryption/pkg/config"
-	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
+	"github.com/hanwen/go-fuse/v2/fs"
+	"github.com/hanwen/go-fuse/v2/fuse"
 )
 
-var (
-	cfgFile    string
-	logLevel   string
-	version    = "dev"
-	buildTime  = "unknown"
-	gitCommit  = "unknown"
+const (
+	encryptionKey = "mysecretkey12345" // 16 bytes for AES-128
+	magicHeader   = "TAKAKRYPT"        // 9 bytes magic header
+	backingDir    = "/tmp/encrypted-storage"
 )
+
+// EncryptedFS implements transparent encryption
+type EncryptedFS struct {
+	fs.Inode
+}
+
+var _ = (fs.InodeEmbedder)((*EncryptedFS)(nil))
+var _ = (fs.NodeCreater)((*EncryptedFS)(nil))
+var _ = (fs.NodeLookuper)((*EncryptedFS)(nil))
+
+func (n *EncryptedFS) OnAdd(ctx context.Context) {
+	fmt.Println("🔐 Encrypted filesystem mounted successfully")
+}
+
+// Lookup handles file lookups
+func (n *EncryptedFS) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	backingPath := filepath.Join(backingDir, name)
+	
+	var st syscall.Stat_t
+	if err := syscall.Stat(backingPath, &st); err != nil {
+		return nil, fs.ToErrno(err)
+	}
+	
+	out.FromStat(&st)
+	
+	child := &EncryptedFile{
+		name:    name,
+		backing: backingPath,
+	}
+	
+	return n.NewInode(ctx, child, fs.StableAttr{
+		Mode: st.Mode,
+		Ino:  st.Ino,
+	}), 0
+}
+
+// Create handles file creation
+func (n *EncryptedFS) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (inode *fs.Inode, fh fs.FileHandle, fuseFlags uint32, errno syscall.Errno) {
+	backingPath := filepath.Join(backingDir, name)
+	
+	// Create the backing file
+	f, err := os.OpenFile(backingPath, int(flags)|os.O_CREATE, os.FileMode(mode))
+	if err != nil {
+		return nil, nil, 0, fs.ToErrno(err)
+	}
+	
+	var st syscall.Stat_t
+	if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
+		f.Close()
+		return nil, nil, 0, fs.ToErrno(err)
+	}
+	
+	out.FromStat(&st)
+	
+	child := &EncryptedFile{
+		name:    name,
+		backing: backingPath,
+	}
+	
+	inode = n.NewInode(ctx, child, fs.StableAttr{
+		Mode: st.Mode,
+		Ino:  st.Ino,
+	})
+	
+	fh = &EncryptedFileHandle{
+		file: f,
+		name: name,
+	}
+	
+	return inode, fh, 0, 0
+}
+
+// EncryptedFile represents a file in the encrypted filesystem
+type EncryptedFile struct {
+	fs.Inode
+	name    string
+	backing string
+}
+
+var _ = (fs.NodeOpener)((*EncryptedFile)(nil))
+
+// Open handles file opening
+func (f *EncryptedFile) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
+	file, err := os.OpenFile(f.backing, int(flags), 0)
+	if err != nil {
+		return nil, 0, fs.ToErrno(err)
+	}
+	
+	return &EncryptedFileHandle{
+		file: file,
+		name: f.name,
+	}, 0, 0
+}
+
+// EncryptedFileHandle implements the actual file operations with encryption
+type EncryptedFileHandle struct {
+	file *os.File
+	name string
+}
+
+var _ = (fs.FileReader)((*EncryptedFileHandle)(nil))
+var _ = (fs.FileWriter)((*EncryptedFileHandle)(nil))
+var _ = (fs.FileReleaser)((*EncryptedFileHandle)(nil))
+
+// Read handles reading with decryption
+func (fh *EncryptedFileHandle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+	// Read the entire file first
+	data, err := io.ReadAll(fh.file)
+	if err != nil {
+		return nil, fs.ToErrno(err)
+	}
+	
+	// Check if file is encrypted
+	if len(data) >= len(magicHeader) && string(data[:len(magicHeader)]) == magicHeader {
+		// File is encrypted, decrypt it
+		decrypted, err := decrypt(data)
+		if err != nil {
+			fmt.Printf("❌ Decryption failed for %s: %v\n", fh.name, err)
+			return nil, syscall.EIO
+		}
+		fmt.Printf("🔓 Decrypted file: %s (%d bytes)\n", fh.name, len(decrypted))
+		
+		// Return the requested portion
+		if off >= int64(len(decrypted)) {
+			return fuse.ReadResultData([]byte{}), 0
+		}
+		end := off + int64(len(dest))
+		if end > int64(len(decrypted)) {
+			end = int64(len(decrypted))
+		}
+		return fuse.ReadResultData(decrypted[off:end]), 0
+	} else {
+		// File is not encrypted, return as-is
+		if off >= int64(len(data)) {
+			return fuse.ReadResultData([]byte{}), 0
+		}
+		end := off + int64(len(dest))
+		if end > int64(len(data)) {
+			end = int64(len(data))
+		}
+		return fuse.ReadResultData(data[off:end]), 0
+	}
+}
+
+// Write handles writing with encryption
+func (fh *EncryptedFileHandle) Write(ctx context.Context, data []byte, off int64) (uint32, syscall.Errno) {
+	// For transparent encryption, we encrypt sensitive files
+	shouldEncrypt := strings.Contains(fh.name, "secret") ||
+		strings.Contains(fh.name, "key") ||
+		strings.Contains(fh.name, "credential") ||
+		strings.HasSuffix(fh.name, ".key") ||
+		strings.HasSuffix(fh.name, ".conf")
+	
+	if shouldEncrypt {
+		fmt.Printf("🔐 Encrypting file: %s\n", fh.name)
+		encrypted, err := encrypt(data)
+		if err != nil {
+			fmt.Printf("❌ Encryption failed for %s: %v\n", fh.name, err)
+			return 0, syscall.EIO
+		}
+		
+		// Truncate and write encrypted data
+		if err := fh.file.Truncate(0); err != nil {
+			return 0, fs.ToErrno(err)
+		}
+		if _, err := fh.file.Seek(0, 0); err != nil {
+			return 0, fs.ToErrno(err)
+		}
+		if _, err := fh.file.Write(encrypted); err != nil {
+			return 0, fs.ToErrno(err)
+		}
+		
+		fmt.Printf("✅ File encrypted: %s (%d bytes → %d bytes)\n", fh.name, len(data), len(encrypted))
+		return uint32(len(data)), 0 // Return original data length
+	} else {
+		// Regular file, write as-is
+		n, err := fh.file.WriteAt(data, off)
+		if err != nil {
+			return 0, fs.ToErrno(err)
+		}
+		return uint32(n), 0
+	}
+}
+
+// Release closes the file handle
+func (fh *EncryptedFileHandle) Release(ctx context.Context) syscall.Errno {
+	if err := fh.file.Close(); err != nil {
+		return fs.ToErrno(err)
+	}
+	return 0
+}
+
+// encrypt encrypts data using AES-GCM
+func encrypt(plaintext []byte) ([]byte, error) {
+	block, err := aes.NewCipher([]byte(encryptionKey))
+	if err != nil {
+		return nil, err
+	}
+	
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+	
+	ciphertext := gcm.Seal(nil, nonce, plaintext, nil)
+	
+	// Format: MAGIC + NONCE + CIPHERTEXT
+	result := make([]byte, len(magicHeader)+len(nonce)+len(ciphertext))
+	copy(result, []byte(magicHeader))
+	copy(result[len(magicHeader):], nonce)
+	copy(result[len(magicHeader)+len(nonce):], ciphertext)
+	
+	return result, nil
+}
+
+// decrypt decrypts data using AES-GCM
+func decrypt(encryptedData []byte) ([]byte, error) {
+	if len(encryptedData) < len(magicHeader) {
+		return nil, fmt.Errorf("invalid encrypted data")
+	}
+	
+	block, err := aes.NewCipher([]byte(encryptionKey))
+	if err != nil {
+		return nil, err
+	}
+	
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	
+	nonceSize := gcm.NonceSize()
+	if len(encryptedData) < len(magicHeader)+nonceSize {
+		return nil, fmt.Errorf("invalid encrypted data format")
+	}
+	
+	nonce := encryptedData[len(magicHeader) : len(magicHeader)+nonceSize]
+	ciphertext := encryptedData[len(magicHeader)+nonceSize:]
+	
+	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		return nil, err
+	}
+	
+	return plaintext, nil
+}
 
 func main() {
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-}
-
-var rootCmd = &cobra.Command{
-	Use:   "ebpf-agent",
-	Short: "eBPF Transparent File Encryption Agent",
-	Long: `A high-performance transparent file encryption agent using eBPF technology.
+	fmt.Println("🚀 Starting Takakrypt Transparent Encryption Agent")
 	
-This agent provides Thales CTE-like functionality with:
-- Transparent file encryption/decryption
-- Policy-based access control
-- Guard point management
-- Performance monitoring
-- Audit logging`,
-	RunE: runAgent,
-}
-
-func init() {
-	cobra.OnInitialize(initConfig)
-	
-	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", 
-		"config file (default is /etc/ebpf-agent/config.yaml)")
-	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "info", 
-		"log level (debug, info, warn, error)")
-	
-	rootCmd.AddCommand(versionCmd)
-	rootCmd.AddCommand(validateCmd)
-	rootCmd.AddCommand(statusCmd)
-}
-
-var versionCmd = &cobra.Command{
-	Use:   "version",
-	Short: "Print version information",
-	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("eBPF File Encryption Agent\n")
-		fmt.Printf("Version: %s\n", version)
-		fmt.Printf("Build Time: %s\n", buildTime)
-		fmt.Printf("Git Commit: %s\n", gitCommit)
-	},
-}
-
-var validateCmd = &cobra.Command{
-	Use:   "validate",
-	Short: "Validate configuration file",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		logger := createLogger("info")
-		defer logger.Sync()
-		
-		cfg, err := config.LoadConfig(viper.ConfigFileUsed())
-		if err != nil {
-			return fmt.Errorf("configuration validation failed: %w", err)
-		}
-		
-		if err := config.ValidateConfig(cfg); err != nil {
-			return fmt.Errorf("configuration is invalid: %w", err)
-		}
-		
-		logger.Info("Configuration is valid",
-			zap.String("config_file", viper.ConfigFileUsed()),
-			zap.Int("policies", len(cfg.Policies)),
-			zap.Int("guard_points", len(cfg.GuardPoints)))
-		
-		return nil
-	},
-}
-
-var statusCmd = &cobra.Command{
-	Use:   "status",
-	Short: "Show agent status",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		// TODO: Connect to running agent and get status
-		fmt.Println("Agent status: Not implemented yet")
-		return nil
-	},
-}
-
-func runAgent(cmd *cobra.Command, args []string) error {
-	// Create logger
-	logger := createLogger(logLevel)
-	defer logger.Sync()
-	
-	logger.Info("Starting eBPF File Encryption Agent",
-		zap.String("version", version),
-		zap.String("build_time", buildTime),
-		zap.String("git_commit", gitCommit))
-	
-	// Load configuration
-	cfg, err := config.LoadConfig(viper.ConfigFileUsed())
-	if err != nil {
-		return fmt.Errorf("failed to load configuration: %w", err)
+	// Create backing directory
+	if err := os.MkdirAll(backingDir, 0755); err != nil {
+		log.Fatalf("❌ Failed to create backing directory: %v", err)
 	}
 	
-	// Validate configuration
-	if err := config.ValidateConfig(cfg); err != nil {
-		return fmt.Errorf("invalid configuration: %w", err)
+	// Create mount point
+	mountPoint := "/tmp/encrypted"
+	if err := os.MkdirAll(mountPoint, 0755); err != nil {
+		log.Fatalf("❌ Failed to create mount point: %v", err)
 	}
 	
-	logger.Info("Configuration loaded",
-		zap.String("config_file", viper.ConfigFileUsed()),
-		zap.Int("policies", len(cfg.Policies)),
-		zap.Int("guard_points", len(cfg.GuardPoints)),
-		zap.Int("user_sets", len(cfg.UserSets)),
-		zap.Int("process_sets", len(cfg.ProcessSets)),
-		zap.Int("resource_sets", len(cfg.ResourceSets)))
+	root := &EncryptedFS{}
 	
-	// Create and start agent
-	agentInstance, err := agent.New(cfg, logger)
-	if err != nil {
-		return fmt.Errorf("failed to create agent: %w", err)
-	}
-	
-	// Setup graceful shutdown
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	
-	// Start agent
-	if err := agentInstance.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start agent: %w", err)
-	}
-	
-	logger.Info("Agent started successfully")
-	
-	// Wait for shutdown signal
-	<-sigChan
-	logger.Info("Received shutdown signal, gracefully stopping...")
-	
-	// Stop agent with timeout
-	stopCtx, stopCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer stopCancel()
-	
-	if err := agentInstance.Stop(stopCtx); err != nil {
-		logger.Error("Error during agent shutdown", zap.Error(err))
-		return err
-	}
-	
-	logger.Info("Agent stopped successfully")
-	return nil
-}
-
-func initConfig() {
-	if cfgFile != "" {
-		viper.SetConfigFile(cfgFile)
-	} else {
-		viper.AddConfigPath("/etc/ebpf-agent/")
-		viper.AddConfigPath("$HOME/.ebpf-agent")
-		viper.AddConfigPath(".")
-		viper.SetConfigName("config")
-		viper.SetConfigType("yaml")
-	}
-	
-	viper.AutomaticEnv()
-	
-	if err := viper.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-			// Config file not found, use defaults
-			setupDefaults()
-		} else {
-			fmt.Fprintf(os.Stderr, "Error reading config file: %v\n", err)
-			os.Exit(1)
-		}
-	}
-}
-
-func setupDefaults() {
-	viper.SetDefault("agent.name", "ebpf-agent")
-	viper.SetDefault("agent.log_level", "info")
-	viper.SetDefault("agent.worker_threads", 64)
-	viper.SetDefault("agent.event_buffer_size", 10000)
-	viper.SetDefault("agent.heartbeat_interval", "30s")
-	
-	viper.SetDefault("security.enable_audit", true)
-	viper.SetDefault("security.audit_path", "/var/log/ebpf-agent/audit.log")
-	
-	viper.SetDefault("key_management.provider", "local")
-	viper.SetDefault("key_management.cache_enabled", true)
-	viper.SetDefault("key_management.cache_size", 1000)
-	viper.SetDefault("key_management.cache_ttl", "1h")
-	viper.SetDefault("key_management.key_rotation", false)
-}
-
-func createLogger(level string) *zap.Logger {
-	var zapLevel zapcore.Level
-	switch level {
-	case "debug":
-		zapLevel = zapcore.DebugLevel
-	case "info":
-		zapLevel = zapcore.InfoLevel
-	case "warn":
-		zapLevel = zapcore.WarnLevel
-	case "error":
-		zapLevel = zapcore.ErrorLevel
-	default:
-		zapLevel = zapcore.InfoLevel
-	}
-	
-	config := zap.Config{
-		Level:       zap.NewAtomicLevelAt(zapLevel),
-		Development: false,
-		Sampling: &zap.SamplingConfig{
-			Initial:    100,
-			Thereafter: 100,
+	opts := &fs.Options{
+		MountOptions: fuse.MountOptions{
+			AllowOther: true,
+			Debug:      false, // Set to true for debugging
 		},
-		Encoding:         "json",
-		EncoderConfig:    zap.NewProductionEncoderConfig(),
-		OutputPaths:      []string{"stdout"},
-		ErrorOutputPaths: []string{"stderr"},
 	}
 	
-	config.EncoderConfig.TimeKey = "timestamp"
-	config.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
+	fmt.Printf("📁 Mounting encrypted filesystem at: %s\n", mountPoint)
+	fmt.Printf("💾 Backing storage at: %s\n", backingDir)
 	
-	logger, _ := config.Build()
-	return logger
+	server, err := fs.Mount(mountPoint, root, opts)
+	if err != nil {
+		log.Fatalf("❌ Mount failed: %v", err)
+	}
+	
+	fmt.Println("✅ Filesystem mounted successfully")
+	fmt.Println("🔐 Files with sensitive names will be automatically encrypted:")
+	fmt.Println("   - Files containing 'secret', 'key', 'credential'")
+	fmt.Println("   - Files with .key, .conf extensions")
+	fmt.Println("")
+	fmt.Println("💡 Test with: echo 'test data' > /tmp/encrypted/secret.txt")
+	fmt.Println("Press Ctrl+C to unmount")
+	
+	server.Wait()
+	fmt.Println("📴 Filesystem unmounted")
 }

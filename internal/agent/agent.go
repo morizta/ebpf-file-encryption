@@ -12,6 +12,7 @@ import (
 	"github.com/morizta/ebpf-file-encryption/pkg/audit"
 	"github.com/morizta/ebpf-file-encryption/pkg/config"
 	"github.com/morizta/ebpf-file-encryption/pkg/crypto"
+	"github.com/morizta/ebpf-file-encryption/pkg/fuse"
 	"github.com/morizta/ebpf-file-encryption/pkg/guardpoint"
 	"github.com/morizta/ebpf-file-encryption/pkg/monitor"
 	"github.com/morizta/ebpf-file-encryption/pkg/policy"
@@ -36,6 +37,9 @@ type Agent struct {
 	// Event processing
 	eventProcessor  *event.Processor
 	workerPool      *worker.Pool
+	
+	// FUSE daemon for transparent encryption
+	fuseDaemon      *fuse.Daemon
 	
 	// State management
 	mu       sync.RWMutex
@@ -139,7 +143,7 @@ func New(cfg *config.Config, logger *zap.Logger) (*Agent, error) {
 	
 	// Create eBPF manager
 	ebpfConfig := &ebpf.ManagerConfig{
-		ProgramPath:    "./src/ebpf/test.bpf.o",
+		ProgramPath:    "./build/bin/test.bpf.o",
 		EventMapName:   "file_events",
 		PolicyMapName:  "policy_map",
 		PollTimeout:    1 * time.Second,
@@ -157,6 +161,29 @@ func New(cfg *config.Config, logger *zap.Logger) (*Agent, error) {
 	// Create event processor
 	eventProcessor := event.NewProcessor(policyEngine, keyStore, auditLogger, logger.Named("events"))
 	
+	// Create FUSE daemon for transparent encryption
+	var fuseDaemon *fuse.Daemon
+	if cfg.FUSE.Enabled {
+		fuseConfig := &fuse.Config{
+			MountPoint:   cfg.FUSE.MountPoint,
+			BackingDir:   cfg.FUSE.BackingDir,
+			AllowOther:   cfg.FUSE.AllowOther,
+			AllowRoot:    cfg.FUSE.AllowRoot,
+			DefaultPerms: cfg.FUSE.DefaultPerms,
+			DirectIO:     cfg.FUSE.DirectIO,
+			Debug:        cfg.FUSE.Debug,
+			LogLevel:     cfg.FUSE.LogLevel,
+		}
+		
+		fuseDaemon = fuse.NewDaemon(
+			fuseConfig,
+			policyEngine,
+			keyStore,
+			auditLogger,
+			logger.Named("fuse"),
+		)
+	}
+	
 	agent := &Agent{
 		config:         cfg,
 		logger:         logger,
@@ -168,6 +195,7 @@ func New(cfg *config.Config, logger *zap.Logger) (*Agent, error) {
 		monitor:        monitor,
 		eventProcessor: eventProcessor,
 		workerPool:     workerPool,
+		fuseDaemon:     fuseDaemon,
 		metrics:        &AgentMetrics{},
 	}
 	
@@ -213,6 +241,16 @@ func (a *Agent) Start(ctx context.Context) error {
 		}
 	}
 	
+	// Start FUSE daemon if enabled
+	if a.fuseDaemon != nil {
+		if err := a.fuseDaemon.Start(a.ctx); err != nil {
+			a.logger.Error("Failed to start FUSE daemon", zap.Error(err))
+			// Don't fail agent startup if FUSE fails - continue with eBPF monitoring only
+		} else {
+			a.logger.Info("FUSE daemon started successfully")
+		}
+	}
+	
 	// Start event processing
 	go a.eventProcessingLoop()
 	
@@ -242,6 +280,12 @@ func (a *Agent) Stop(ctx context.Context) error {
 	}
 	
 	// Stop components in reverse order
+	if a.fuseDaemon != nil {
+		if err := a.fuseDaemon.Stop(); err != nil {
+			a.logger.Error("Error stopping FUSE daemon", zap.Error(err))
+		}
+	}
+	
 	if err := a.guardPointMgr.Close(); err != nil {
 		a.logger.Error("Error stopping guard point manager", zap.Error(err))
 	}
@@ -396,7 +440,7 @@ func (a *Agent) GetStatus() *Status {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	
-	return &Status{
+	status := &Status{
 		Running:         a.running,
 		StartTime:       a.startTime,
 		Uptime:          time.Since(a.startTime),
@@ -406,6 +450,17 @@ func (a *Agent) GetStatus() *Status {
 		ActivePolicies:  len(a.config.Policies),
 		Metrics:         *a.metrics,
 	}
+	
+	// Add FUSE daemon status if enabled
+	if a.fuseDaemon != nil {
+		fuseStatus := a.fuseDaemon.GetStatus()
+		status.FUSEEnabled = true
+		status.FUSEMounted = fuseStatus.Mounted
+		status.FUSEMountPoint = fuseStatus.MountPoint
+		status.FUSEMetrics = fuseStatus.Metrics
+	}
+	
+	return status
 }
 
 // Status represents the agent status
@@ -418,4 +473,10 @@ type Status struct {
 	GuardPoints     int           `json:"guard_points"`
 	ActivePolicies  int           `json:"active_policies"`
 	Metrics         AgentMetrics  `json:"metrics"`
+	
+	// FUSE daemon status
+	FUSEEnabled     bool          `json:"fuse_enabled"`
+	FUSEMounted     bool          `json:"fuse_mounted"`
+	FUSEMountPoint  string        `json:"fuse_mount_point"`
+	FUSEMetrics     fuse.Metrics  `json:"fuse_metrics"`
 }

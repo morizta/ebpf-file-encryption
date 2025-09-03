@@ -9,7 +9,7 @@
 
 // Global state for eBPF program
 static struct bpf_object *obj = NULL;
-static struct bpf_link *link = NULL;
+static struct bpf_link *ebpf_link = NULL;
 static int event_map_fd = -1;
 static int policy_map_fd = -1;
 
@@ -56,8 +56,8 @@ int load_ebpf_program(const char* program_path) {
     }
     
     // Attach the program (this depends on the program type)
-    link = bpf_program__attach(prog);
-    if (!link) {
+    ebpf_link = bpf_program__attach(prog);
+    if (!ebpf_link) {
         fprintf(stderr, "Failed to attach eBPF program\n");
         bpf_object__close(obj);
         obj = NULL;
@@ -70,10 +70,10 @@ int load_ebpf_program(const char* program_path) {
     
     if (event_map_fd < 0 || policy_map_fd < 0) {
         fprintf(stderr, "Failed to find required maps\n");
-        bpf_link__destroy(link);
+        bpf_link__destroy(ebpf_link);
         bpf_object__close(obj);
         obj = NULL;
-        link = NULL;
+        ebpf_link = NULL;
         return -5;
     }
     
@@ -85,9 +85,9 @@ int load_ebpf_program(const char* program_path) {
 
 // Unload eBPF program
 int unload_ebpf_program(void) {
-    if (link) {
-        bpf_link__destroy(link);
-        link = NULL;
+    if (ebpf_link) {
+        bpf_link__destroy(ebpf_link);
+        ebpf_link = NULL;
     }
     
     if (obj) {
@@ -154,5 +154,5 @@ int get_map_fd(const char* map_name) {
 
 // Helper function to check if program is loaded
 int is_program_loaded(void) {
-    return (obj != NULL && link != NULL) ? 1 : 0;
+    return (obj != NULL && ebpf_link != NULL) ? 1 : 0;
 }
